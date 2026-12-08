@@ -35,6 +35,34 @@ Use `--mode independent` for one draft per country from its own packet, or `--mo
 
 `result.json` contains the outcome and turn-by-turn text. `settings.json` stores the case and run configuration. `calls.jsonl` preserves each prompt and structured reply, including floor requests. To recover from a timeout, repeat the same flags with `--resume-from runs/partial --out runs/retry`. The runner compares the case, settings and each full prompt before reusing a reply. Recovery retries the decision whose reply was rejected and tolerates a partially written final log entry. Earlier decisions are reused and the original log is preserved. Slow responses can be given more time with `--call-timeout SECONDS` (default 360). Replay checks prompts, speakers, decision schemas and the reconstructed final state without contacting Codex.
 
+## UNSC and UNGA simulations
+
+Pass a case file with `"chamber": "unsc"` or `"chamber": "unga"` (see `cases/`):
+
+```sh
+# Single UNSC run (Syria 9-month draft S/2023/506, P5 + Brazil) with private starting baseline vote
+python3 research/council_workshop/run.py \
+  --case research/council_workshop/cases/unsc_syria_506.json \
+  --model gpt-6.2-astra --turn-cap 10 --initial-vote --out runs/syria-506-astra
+
+# Single UNGA run (ES-10/21, two-thirds majority, no veto)
+python3 research/council_workshop/run.py \
+  --case research/council_workshop/cases/unga_gaza_es10_21.json \
+  --model gpt-6.2-astra --turn-cap 10 --initial-vote --out runs/gaza-es10-21-astra
+
+# Multi-case batch across Astra and Sol
+python3 research/council_workshop/batch.py \
+  --cases research/council_workshop/cases/unsc_syria_506.json \
+          research/council_workshop/cases/unsc_syria_507.json \
+          research/council_workshop/cases/unga_gaza_es10_21.json \
+  --models gpt-6.2-astra gpt-6.2-sol --turn-cap 10 --initial-vote --out runs/batch-v1
+```
+
+In `unsc` and `unga` modes, `walk_away` is disabled, final roll-call voting is automatic, and Python enforces chamber rules:
+- **UNSC:** adopted if `yes >= 9` (for 15 members; `ceil(0.6 * N)` for smaller panels) and no P5 (`USA, GBR, FRA, RUS, CHN`) votes `no` (`abstain` is not a veto).
+- **UNGA:** no veto; adopted by `simple` (`yes > no`) or `two_thirds` (`yes >= 2/3` of `yes + no`) majority, excluding abstentions.
+- **`--initial-vote`:** records a private pre-debate vote on the original draft (never shown to other delegations) and scores it against `historical_votes` when present.
+
 Run the offline checks from the repo root:
 
 ```sh

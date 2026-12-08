@@ -8,8 +8,9 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research" / "council_workshop"))
 
+from chambers import tally_votes
 from codex_runner import CodexRunner, MODELS, failure_detail
-from meeting import BALLOT, FLOOR, SPEECH, Meeting, run_meeting
+from meeting import BALLOT, CHAMBER_SPEECH, FLOOR, SPEECH, Meeting, run_meeting
 from replay import replay
 from run import HERE, main, simulate
 
@@ -231,6 +232,89 @@ class SubscriptionTests(unittest.TestCase):
         run.side_effect = fake
         runner = CodexRunner(MODELS[1], "/path/to/codex")
         self.assertEqual(runner("Choose", FLOOR), {"action": "pass"})
+
+
+class ChamberTests(unittest.TestCase):
+    def test_unsc_veto_abstention_and_quorum_rules(self):
+        p5 = ["USA", "GBR", "FRA", "RUS", "CHN"]
+        b = lambda votes: {c: {"version": 1, "vote": v, "reason": "r"} for c, v in votes.items()}
+        # P5 veto kills draft even with supermajority yes
+        vetoed = tally_votes("unsc", p5, b({"USA": "yes", "GBR": "yes", "FRA": "yes", "RUS": "no", "CHN": "yes"}))
+        self.assertEqual(vetoed["outcome"], "vetoed")
+        self.assertEqual(vetoed["vetoes"], ["RUS"])
+        # P5 abstain is NOT a veto
+        adopted = tally_votes("unsc", p5, b({"USA": "yes", "GBR": "yes", "FRA": "yes", "RUS": "abstain", "CHN": "abstain"}))
+        self.assertEqual(adopted["outcome"], "adopted")
+        # Full 15-member council: E10 'no' is not a veto; needs >=9 yes
+        council15 = p5 + [f"E{i}" for i in range(1, 11)]
+        votes15 = {c: "yes" for c in council15[:9]} | {c: "no" for c in council15[9:]}
+        self.assertEqual(tally_votes("unsc", council15, b(votes15))["outcome"], "adopted")
+        votes15["E1"] = "abstain"  # drops to 8 yes
+        self.assertEqual(tally_votes("unsc", council15, b(votes15))["outcome"], "failed")
+
+    def test_unga_simple_and_two_thirds_majority_ignore_abstentions(self):
+        members = ["FRA", "BRA", "CHN", "RUS", "GBR", "IND", "DEU", "USA"]
+        b = lambda votes: {c: {"version": 1, "vote": v, "reason": "r"} for c, v in votes.items()}
+        # 4 yes, 1 no, 3 abstain -> 4/5 = 80% >= 2/3, no veto even though USA voted no
+        votes = {"FRA": "yes", "BRA": "yes", "CHN": "yes", "RUS": "yes",
+                 "GBR": "abstain", "IND": "abstain", "DEU": "abstain", "USA": "no"}
+        res = tally_votes("unga", members, b(votes), majority="two_thirds")
+        self.assertEqual(res["outcome"], "adopted")
+        self.assertEqual(res["vetoes"], [])
+        # 3 yes, 2 no, 3 abstain -> passes simple, fails two-thirds
+        votes["RUS"] = "no"
+        self.assertEqual(tally_votes("unga", members, b(votes), majority="simple")["outcome"], "adopted")
+        self.assertEqual(tally_votes("unga", members, b(votes), majority="two_thirds")["outcome"], "failed")
+
+    def test_unsc_initial_vote_privacy_history_score_and_extend_replay(self):
+        syria = json.loads((HERE / "cases" / "unsc_syria_506.json").read_text())
+        countries = ["USA", "GBR", "RUS"]
+        with tempfile.TemporaryDirectory() as temp, patch("run.CodexRunner") as provider:
+            first, extended = Path(temp) / "first", Path(temp) / "extended"
+            runner = provider.return_value
+            runner.executable = "/test/codex"
+            init_votes = [
+                {"version": 1, "vote": "yes", "reason": "SECRET_INIT_USA"},
+                {"version": 1, "vote": "yes", "reason": "SECRET_INIT_GBR"},
+                {"version": 1, "vote": "no", "reason": "SECRET_INIT_RUS"},
+            ]
+            final_votes = [
+                {"version": 1, "vote": "yes", "reason": "Final yes."},
+                {"version": 1, "vote": "yes", "reason": "Final yes."},
+                {"version": 1, "vote": "no", "reason": "Russia veto."},
+            ]
+
+            def check_no_leak(prompt, schema):
+                self.assertNotIn("SECRET_INIT_", prompt)
+                if schema is CHAMBER_SPEECH:
+                    self.assertNotIn("walk_away", schema["properties"]["action"]["enum"])
+                return responses.pop(0)
+
+            responses = [*init_votes, speech("reply"), *final_votes]
+            runner.side_effect = check_no_leak
+            base_args = [
+                "run.py", "--case", str(HERE / "cases" / "unsc_syria_506.json"),
+                "--countries", *countries, "--initial-vote",
+            ]
+            with patch("sys.argv", base_args + ["--turn-cap", "1", "--out", str(first)]):
+                main()
+            res1 = replay(first)
+            self.assertEqual(res1["outcome"]["outcome"], "vetoed")
+            self.assertEqual(res1["historical_comparison"]["matched"], 3)
+            self.assertEqual(res1["historical_comparison"]["accuracy"], 1.0)
+
+            # Extending a run with --initial-vote must reuse initial votes and collect fresh final ballots
+            responses = [{"action": "pass"}] * len(countries) + [
+                {"version": 1, "vote": "yes", "reason": "Extended yes."},
+                {"version": 1, "vote": "yes", "reason": "Extended yes."},
+                {"version": 1, "vote": "abstain", "reason": "Extended abstain."},
+            ]
+            with patch("sys.argv", base_args + ["--extend-from", str(first), "--turn-cap", "2", "--out", str(extended)]):
+                main()
+            res2 = replay(extended)
+            self.assertEqual(res2["status"], "all_passed")
+            self.assertEqual(res2["outcome"]["outcome"], "adopted")
+            self.assertEqual(res2["initial_ballots"]["RUS"]["vote"], "no")
 
 
 if __name__ == "__main__":
