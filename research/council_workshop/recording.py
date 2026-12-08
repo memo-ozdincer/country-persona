@@ -4,15 +4,27 @@ from pathlib import Path
 
 
 class Recording:
-    def __init__(self, directory: Path, stop_before_schema=None):
-        lines = (directory / "calls.jsonl").read_text().splitlines()
+    def __init__(self, directory: Path, stop_before_schema=None, *, resume=False):
         events = []
-        for line in lines:
-            event = json.loads(line)
-            if (stop_before_schema is not None and event.get("event") == "request"
-                    and event.get("schema") == stop_before_schema):
-                break
-            events.append(event)
+        with (directory / "calls.jsonl").open("rb") as log:
+            for line in log:
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    if resume and not line.endswith(b"\n"):
+                        break  # Only an unfinished run can have a torn final write.
+                    raise
+                if (stop_before_schema is not None and event.get("event") == "request"
+                        and event.get("schema") == stop_before_schema):
+                    break
+                events.append(event)
+
+        # The runner logs the raw reply before applying it. A terminal error
+        # immediately after that reply means it failed. Keep its request so
+        # take() checks the exact prompt before the delegate tries again.
+        if (resume and len(events) >= 2 and events[-1]["event"] == "error"
+                and events[-2]["event"] == "response"):
+            del events[-2:]
         self.events = iter(events)
 
     def take(self, request):

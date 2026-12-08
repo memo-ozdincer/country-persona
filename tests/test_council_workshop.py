@@ -101,6 +101,50 @@ class WorkshopTests(unittest.TestCase):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_resume_replaces_only_the_rejected_reply(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.CodexRunner") as provider:
+            first, retry = Path(temp) / "first", Path(temp) / "retry"
+            runner = provider.return_value
+            runner.executable = "/test/codex"
+            floor_requests = [{"action": "request_floor"}] * len(COUNTRIES)
+            runner.side_effect = [speech("reply"), *floor_requests, speech("accept", version=99)]
+            args = ["run.py", "--turn-cap", "2"]
+            with patch("sys.argv", args + ["--out", str(first)]), self.assertRaisesRegex(ValueError, "stale"):
+                main()
+            rejected_log = (first / "calls.jsonl").read_bytes()
+            rejected_prompt = runner.call_args
+            runner.reset_mock()
+            runner.side_effect = [speech("walk_away")]
+            with patch("sys.argv", args + ["--resume-from", str(first), "--out", str(retry)]):
+                main()
+            self.assertEqual(runner.call_args_list, [rejected_prompt])
+            self.assertEqual(replay(retry)["status"], "walkout")
+            self.assertEqual((first / "calls.jsonl").read_bytes(), rejected_log)
+
+    def test_resume_after_torn_utf8_response_but_reject_corrupt_complete_record(self):
+        with tempfile.TemporaryDirectory() as temp, patch("run.CodexRunner") as provider:
+            first, retry = Path(temp) / "first", Path(temp) / "retry"
+            runner = provider.return_value
+            runner.executable = "/test/codex"
+            runner.side_effect = [speech("reply"), KeyboardInterrupt()]
+            with patch("sys.argv", ["run.py", "--out", str(first)]), self.assertRaises(KeyboardInterrupt):
+                main()
+            log = first / "calls.jsonl"
+            torn = b'{"event":"response","answer":"caf' + bytes([0xc3])
+            with log.open("ab") as stream:
+                stream.write(torn)
+            runner.reset_mock()
+            runner.side_effect = [{"action": "pass"}] * len(COUNTRIES)
+            args = ["run.py", "--resume-from", str(first), "--out"]
+            with patch("sys.argv", args + [str(retry)]):
+                main()
+            self.assertEqual(runner.call_count, len(COUNTRIES))
+            self.assertEqual(replay(retry)["history"][0]["action"], "reply")
+            with log.open("ab") as stream:
+                stream.write(b'\n')
+            with patch("sys.argv", args + [str(Path(temp) / "corrupt")]), self.assertRaises(ValueError):
+                main()
+
     def test_extend_carries_public_turn_and_collects_new_private_ballots(self):
         with tempfile.TemporaryDirectory() as temp, patch("run.CodexRunner") as provider:
             first, longer = Path(temp) / "first", Path(temp) / "longer"

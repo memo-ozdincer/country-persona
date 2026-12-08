@@ -102,7 +102,7 @@ def main():
         else:
             if (source / "result.json").exists() or any(old[k] != settings[k] for k in ("turn_cap", "vote")):
                 parser.error("Resume an unfinished run with the same turn cap and vote setting.")
-            previous = Recording(source)
+            previous = Recording(source, resume=True)
             settings["resumed_from"] = str(source)
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "settings.json").write_text(pretty(settings) + "\n")
@@ -125,7 +125,7 @@ def main():
             result = simulate(case, countries, args.mode, args.turn_cap, args.vote, call)
             if previous:
                 previous.require_end()
-        except (OSError, ValueError, KeyError, RuntimeError, TimeoutError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as error:
             record(dict(event="error", message=str(error)))
             raise
     (args.out / "result.json").write_text(pretty(result) + "\n")
