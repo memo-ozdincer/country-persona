@@ -4,8 +4,10 @@ from pathlib import Path
 
 
 class Recording:
-    def __init__(self, directory: Path, stop_before_schema=None, *, resume=False):
+    def __init__(self, directory: Path, stop_before_schema=None, *, resume=False,
+                 stop_before_final_ballot=False):
         events = []
+        seen_non_ballot = False
         with (directory / "calls.jsonl").open("rb") as log:
             for line in log:
                 try:
@@ -14,9 +16,13 @@ class Recording:
                     if resume and not line.endswith(b"\n"):
                         break  # Only an unfinished run can have a torn final write.
                     raise
-                if (stop_before_schema is not None and event.get("event") == "request"
-                        and event.get("schema") == stop_before_schema):
-                    break
+                if event.get("event") == "request":
+                    schema = event.get("schema")
+                    if stop_before_schema is not None and schema == stop_before_schema:
+                        if not stop_before_final_ballot or seen_non_ballot:
+                            break
+                    elif schema != stop_before_schema:
+                        seen_non_ballot = True
                 events.append(event)
 
         # The runner logs the raw reply before applying it. A terminal error
@@ -59,8 +65,12 @@ def verify_run(directory, simulate):
             raise ValueError(f"Missing response for {country}")
         return answer
 
+    kwargs = {}
+    for key in ("chamber", "initial_vote", "majority"):
+        if key in settings:
+            kwargs[key] = settings[key]
     result = simulate(settings["case"], settings["countries"], settings["mode"],
-                      settings["turn_cap"], settings["vote"], call)
+                      settings["turn_cap"], settings["vote"], call, **kwargs)
     recorded.require_end()
     if result != json.loads((directory / "result.json").read_text()):
         raise ValueError("Replayed outcome differs from saved result")

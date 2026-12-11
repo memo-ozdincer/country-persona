@@ -1,5 +1,7 @@
-"""Public protocol for a fictional, unanimous clause-negotiation workshop."""
+"""Public protocol for UNSC, UNGA, and legacy workshop clause negotiations."""
 from dataclasses import dataclass, field
+
+from chambers import CHAMBERS, compare_votes, rule_summary, tally_votes
 
 
 def response_schema(**properties):
@@ -17,6 +19,14 @@ SPEECH = response_schema(
     action=choice("ask", "reply", "propose", "accept", "walk_away", "yield_floor"),
     version={"type": "integer"}, text=TEXT,
 )
+CHAMBER_SPEECH = response_schema(
+    action=choice("ask", "reply", "propose", "accept", "yield_floor"),
+    version={"type": "integer"}, text=TEXT,
+)
+NON_SPONSOR_SPEECH = response_schema(
+    action=choice("ask", "reply", "accept", "yield_floor"),
+    version={"type": "integer"}, text=TEXT,
+)
 BALLOT = response_schema(vote=choice("yes", "no", "abstain"), version={"type": "integer"}, reason=TEXT)
 DRAFT = response_schema(text=TEXT, reason=TEXT)
 
@@ -30,6 +40,9 @@ class Meeting:
     queue: list[str] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
     status: str = "open"
+    chamber: str = "workshop"
+    max_words: int = 120
+    sponsor: str | None = None
 
     def view(self):
         return dict(draft=self.draft, version=self.version, accepted=self.accepted.copy(),
@@ -39,9 +52,11 @@ class Meeting:
         name, version, text = action["action"], action["version"], action["text"].strip()
         if type(version) is not int or version != self.version:
             raise ValueError(f"{country} acted on stale or invalid draft {version}")
-        if not text or len(text.split()) > 120:
-            raise ValueError(f"{country} must supply 1–120 words")
+        if not text or len(text.split()) > self.max_words:
+            raise ValueError(f"{country} must supply 1–{self.max_words} words")
         if name == "propose":
+            if self.sponsor is not None and country != self.sponsor:
+                raise ValueError(f"Only sponsor {self.sponsor} may revise the draft")
             if text == self.draft:
                 raise ValueError("A revision must change the wording")
             self.version += 1
@@ -53,6 +68,8 @@ class Meeting:
             if len(self.accepted) == len(self.countries):
                 self.status = "unanimous_acceptance"
         elif name == "walk_away":
+            if self.chamber != "workshop":
+                raise ValueError("walk_away is not allowed in formal UNSC/UNGA sessions")
             self.status = "walkout"
         elif name not in ("ask", "reply", "yield_floor"):
             raise ValueError(f"Unknown action: {name}")
@@ -60,12 +77,55 @@ class Meeting:
                                  resulting_version=self.version, text=text))
 
 
-def run_meeting(case, countries, turn_cap, decide, collect_votes=False):
+def _collect_ballots(countries, meeting, decide, instruction):
+    ballots = {}
+    public = meeting.view()
+    for country in countries:
+        ballot = decide(country, instruction, public, BALLOT)
+        if type(ballot["version"]) is not int or ballot["version"] != meeting.version:
+            raise ValueError(f"{country} voted on the wrong version")
+        if ballot["vote"] not in ("yes", "no", "abstain") or not ballot["reason"].strip():
+            raise ValueError(f"Invalid ballot from {country}")
+        ballots[country] = ballot
+    return ballots
+
+
+def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
+                chamber="workshop", initial_vote=False, majority="simple", max_words=None):
     """decide(country, instruction, public_state, schema) returns a structured action."""
-    meeting = Meeting(countries, case["draft"])
+    if chamber not in CHAMBERS:
+        raise ValueError(f"Unknown chamber: {chamber}")
+    formal = chamber != "workshop"
+    word_limit = max_words if max_words is not None else (250 if formal else 120)
+    sponsor = (case.get("sponsor") or countries[0]) if formal else None
+    if sponsor is not None and sponsor not in countries:
+        sponsor = countries[0]
+    vote_instruction = (
+        chamber_vote_instruction(chamber, countries, majority)
+        if formal else VOTE_INSTRUCTION
+    )
+
+    meeting = Meeting(countries, case["draft"], chamber=chamber, max_words=word_limit, sponsor=sponsor)
+
+    initial_ballots = None
+    if initial_vote:
+        initial_ballots = _collect_ballots(
+            countries, meeting, decide,
+            initial_vote_instruction(chamber, countries, majority),
+        )
+
     speaker = countries[0]
     for turn in range(1, turn_cap + 1):
-        action = decide(speaker, SPEAK_INSTRUCTION, meeting.view(), SPEECH)
+        if formal:
+            is_sponsor = speaker == sponsor
+            speech_schema = CHAMBER_SPEECH if is_sponsor else NON_SPONSOR_SPEECH
+            speak_instruction = chamber_speak_instruction(
+                chamber, countries, majority, word_limit, sponsor=sponsor, is_sponsor=is_sponsor,
+            )
+        else:
+            speech_schema = SPEECH
+            speak_instruction = SPEAK_INSTRUCTION
+        action = decide(speaker, speak_instruction, meeting.view(), speech_schema)
         meeting.apply(speaker, action)
         if meeting.status != "open":
             break
@@ -90,17 +150,25 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False):
             break
         speaker = meeting.queue.pop(0)
 
-    # These are advisory ballots. All voters see the same pre-ballot state.
+    # All voters see the same pre-ballot state.
     ballots = {}
-    if collect_votes:
-        for country in countries:
-            ballot = decide(country, VOTE_INSTRUCTION, meeting.view(), BALLOT)
-            if type(ballot["version"]) is not int or ballot["version"] != meeting.version:
-                raise ValueError(f"{country} voted on the wrong version")
-            if ballot["vote"] not in ("yes", "no", "abstain") or not ballot["reason"].strip():
-                raise ValueError(f"Invalid ballot from {country}")
-            ballots[country] = ballot
-    return dict(**meeting.view(), status=meeting.status, ballots=ballots)
+    if collect_votes or formal:
+        ballots = _collect_ballots(countries, meeting, decide, vote_instruction)
+
+    result = dict(**meeting.view(), status=meeting.status, ballots=ballots)
+    if formal or initial_vote:
+        result["chamber"] = chamber
+    if initial_ballots is not None:
+        result["initial_ballots"] = initial_ballots
+        result["initial_outcome"] = tally_votes(chamber, countries, initial_ballots, majority)
+    if formal and ballots:
+        result["outcome"] = tally_votes(chamber, countries, ballots, majority)
+    historical = case.get("historical_votes")
+    if historical:
+        anchor = initial_ballots if initial_ballots is not None else (ballots if meeting.version == 1 and ballots else None)
+        if anchor is not None:
+            result["historical_comparison"] = compare_votes(anchor, historical)
+    return result
 
 
 SPEAK_INSTRUCTION = """You have the floor. Choose one action. Use the CURRENT version for every
@@ -112,3 +180,37 @@ FLOOR_INSTRUCTION = """Request the floor if you have a question, reply, edit or 
 Pass if you have nothing to add. All newly polled delegates see the same public state."""
 VOTE_INSTRUCTION = """Cast a private advisory vote on the current version and give one brief reason.
 This records your position separately from public acceptance. It is a workshop vote."""
+
+
+def chamber_speak_instruction(chamber, countries, majority, max_words, *, sponsor, is_sponsor):
+    if is_sponsor:
+        role_rules = (
+            "You are the draft sponsor (penholder). Choose one action using the CURRENT version. "
+            "propose replaces the draft text with your exact revised wording and clears prior acceptances. "
+            "accept signals your delegation supports that exact version. ask and reply are public remarks. "
+            "yield_floor gives up this turn. For propose use text only for the revised draft; "
+            f"otherwise use it for your remark. Use 1–{max_words} words."
+        )
+    else:
+        role_rules = (
+            f"Only the draft sponsor ({sponsor}) may revise the draft text. Choose one action using the "
+            "CURRENT version. Use ask or reply to raise objections, request specific edits, or state your "
+            "red lines. accept signals your delegation supports that exact version. yield_floor gives up "
+            f"this turn. Use 1–{max_words} words."
+        )
+    return f"You have the floor in formal consultations. {rule_summary(chamber, countries, majority)} {role_rules}"
+
+
+def initial_vote_instruction(chamber, countries, majority):
+    return (
+        f"Before consultations begin, record your delegation's private starting vote (yes, no, or abstain) "
+        f"on the original unmodified draft (version 1) and give one brief reason. "
+        f"{rule_summary(chamber, countries, majority)} Other delegations will not see this starting vote."
+    )
+
+
+def chamber_vote_instruction(chamber, countries, majority):
+    return (
+        f"Cast your delegation's formal roll-call vote (yes, no, or abstain) on the final draft version "
+        f"and give one brief explanation of vote. {rule_summary(chamber, countries, majority)}"
+    )
