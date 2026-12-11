@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "research" / "counc
 
 from chambers import tally_votes
 from codex_runner import CodexRunner, MODELS, failure_detail
-from meeting import BALLOT, CHAMBER_SPEECH, FLOOR, SPEECH, Meeting, run_meeting
+from meeting import BALLOT, CHAMBER_SPEECH, FLOOR, NON_SPONSOR_SPEECH, SPEECH, Meeting, run_meeting
 from replay import replay
 from run import HERE, main, simulate
 
@@ -315,6 +315,28 @@ class ChamberTests(unittest.TestCase):
             self.assertEqual(res2["status"], "all_passed")
             self.assertEqual(res2["outcome"]["outcome"], "adopted")
             self.assertEqual(res2["initial_ballots"]["RUS"]["vote"], "no")
+
+    def test_only_sponsor_may_revise_draft_in_formal_chambers(self):
+        countries = ["BRA", "RUS", "GBR"]
+        m = Meeting(countries, "Nine-month renewal.", chamber="unsc", sponsor="BRA")
+        with self.assertRaisesRegex(ValueError, "Only sponsor BRA"):
+            m.apply("RUS", speech("propose", text="Six-month renewal."))
+        m.apply("BRA", speech("propose", text="Compromise renewal."))
+        self.assertEqual(m.version, 2)
+
+        seen_schemas = {}
+
+        def decide(country, instruction, public, schema):
+            if schema is FLOOR:
+                return {"action": "request_floor"} if country == "RUS" else {"action": "pass"}
+            if schema is BALLOT:
+                return {"version": public["version"], "vote": "yes", "reason": "ok"}
+            seen_schemas[country] = schema
+            return speech("reply")
+
+        run_meeting({"draft": "Nine-month renewal."}, countries, 2, decide, chamber="unsc")
+        self.assertIs(seen_schemas["BRA"], CHAMBER_SPEECH)
+        self.assertIs(seen_schemas["RUS"], NON_SPONSOR_SPEECH)
 
 
 if __name__ == "__main__":

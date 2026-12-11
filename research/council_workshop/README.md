@@ -58,7 +58,7 @@ python3 research/council_workshop/batch.py \
   --models gpt-6.2-astra gpt-6.2-sol --turn-cap 10 --initial-vote --out runs/batch-v1
 ```
 
-In `unsc` and `unga` modes, `walk_away` is disabled, final roll-call voting is automatic, and Python enforces chamber rules:
+In `unsc` and `unga` modes, `walk_away` is disabled, only the draft sponsor (penholder, `countries[0]` or `case["sponsor"]`) may call `propose` to revise the draft text, final roll-call voting is automatic, and Python enforces chamber rules:
 - **UNSC:** adopted if `yes >= 9` (for 15 members; `ceil(0.6 * N)` for smaller panels) and no P5 (`USA, GBR, FRA, RUS, CHN`) votes `no` (`abstain` is not a veto).
 - **UNGA:** no veto; adopted by `simple` (`yes > no`) or `two_thirds` (`yes >= 2/3` of `yes + no`) majority, excluding abstentions.
 - **`--initial-vote`:** records a private pre-debate vote on the original draft (never shown to other delegations) and scores it against `historical_votes` when present.
