@@ -338,6 +338,11 @@ class ChamberTests(unittest.TestCase):
         self.assertIs(seen_schemas["BRA"], CHAMBER_SPEECH)
         self.assertIs(seen_schemas["RUS"], NON_SPONSOR_SPEECH)
 
+        # When sponsor is explicitly None (non-participating E10 draft), no delegate gets propose.
+        seen_schemas.clear()
+        run_meeting({"draft": "E10 ceasefire draft.", "sponsor": None}, countries, 1, decide, chamber="unsc")
+        self.assertIs(seen_schemas["BRA"], NON_SPONSOR_SPEECH)
+
 
 if __name__ == "__main__":
     unittest.main()

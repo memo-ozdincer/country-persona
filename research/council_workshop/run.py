@@ -106,8 +106,10 @@ def main():
     countries = args.countries or list(case["delegations"])
     if len(set(countries)) != len(countries) or len(countries) < 2:
         parser.error("Choose at least two distinct delegations.")
-    if set(countries) - set(case["delegations"]) or args.turn_cap < 1:
-        parser.error("Check --countries against the case and choose a positive --turn-cap.")
+    if set(countries) - set(case["delegations"]) or args.turn_cap < 0:
+        parser.error("Check --countries against the case and choose a non-negative --turn-cap.")
+    if args.turn_cap == 0 and chamber == "workshop":
+        parser.error("--turn-cap 0 is only supported for UNSC/UNGA sessions.")
     if args.call_timeout < 1:
         parser.error("--call-timeout must be positive.")
     if (args.vote or args.initial_vote) and args.mode != "meeting":

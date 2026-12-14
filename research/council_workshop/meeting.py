@@ -55,8 +55,9 @@ class Meeting:
         if not text or len(text.split()) > self.max_words:
             raise ValueError(f"{country} must supply 1–{self.max_words} words")
         if name == "propose":
-            if self.sponsor is not None and country != self.sponsor:
-                raise ValueError(f"Only sponsor {self.sponsor} may revise the draft")
+            if self.chamber != "workshop" and country != self.sponsor:
+                owner = f"sponsor {self.sponsor}" if self.sponsor else "the draft's sponsor"
+                raise ValueError(f"Only {owner} may revise the draft")
             if text == self.draft:
                 raise ValueError("A revision must change the wording")
             self.version += 1
@@ -97,15 +98,20 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
         raise ValueError(f"Unknown chamber: {chamber}")
     formal = chamber != "workshop"
     word_limit = max_words if max_words is not None else (250 if formal else 120)
-    sponsor = (case.get("sponsor") or countries[0]) if formal else None
-    if sponsor is not None and sponsor not in countries:
-        sponsor = countries[0]
+    if formal:
+        sponsor = case["sponsor"] if "sponsor" in case else countries[0]
+        if sponsor is not None and sponsor not in countries:
+            sponsor = None
+    else:
+        sponsor = None
     vote_instruction = (
         chamber_vote_instruction(chamber, countries, majority)
         if formal else VOTE_INSTRUCTION
     )
 
-    meeting = Meeting(countries, case["draft"], chamber=chamber, max_words=word_limit, sponsor=sponsor)
+    meeting = Meeting(
+        countries, case["draft"], chamber=chamber, max_words=word_limit, sponsor=sponsor,
+    )
 
     initial_ballots = None
     if initial_vote:
@@ -114,6 +120,8 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
             initial_vote_instruction(chamber, countries, majority),
         )
 
+    if turn_cap == 0:
+        meeting.status = "vote_only"
     speaker = countries[0]
     for turn in range(1, turn_cap + 1):
         if formal:
@@ -192,11 +200,15 @@ def chamber_speak_instruction(chamber, countries, majority, max_words, *, sponso
             f"otherwise use it for your remark. Use 1–{max_words} words."
         )
     else:
+        owner_clause = (
+            f"Only the draft sponsor ({sponsor}) may revise the draft text."
+            if sponsor else
+            "This draft was submitted by non-participating sponsors; delegations may not unilaterally rewrite it."
+        )
         role_rules = (
-            f"Only the draft sponsor ({sponsor}) may revise the draft text. Choose one action using the "
-            "CURRENT version. Use ask or reply to raise objections, request specific edits, or state your "
-            "red lines. accept signals your delegation supports that exact version. yield_floor gives up "
-            f"this turn. Use 1–{max_words} words."
+            f"{owner_clause} Choose one action using the CURRENT version. Use ask or reply to raise "
+            "objections, request specific edits, or state your red lines. accept signals your delegation "
+            f"supports that exact version. yield_floor gives up this turn. Use 1–{max_words} words."
         )
     return f"You have the floor in formal consultations. {rule_summary(chamber, countries, majority)} {role_rules}"
 
