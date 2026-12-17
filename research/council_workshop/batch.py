@@ -62,6 +62,8 @@ def _run_one(case_path: Path, model: str, args) -> dict:
     ]
     if args.initial_vote:
         cmd.append("--initial-vote")
+    if args.negotiate:
+        cmd.append("--negotiate")
     if args.codex:
         cmd.extend(["--codex", args.codex])
 
@@ -91,6 +93,8 @@ def main():
     parser.add_argument("--turn-cap", type=int, default=10)
     parser.add_argument("--initial-vote", action="store_true",
                         help="Record private pre-debate baseline votes on the original draft")
+    parser.add_argument("--negotiate", action="store_true",
+                        help="Enable active informal-consultation prompts")
     parser.add_argument("--workers", type=int, default=1, help="Parallel runs (default: 1)")
     parser.add_argument("--codex", help="Path to a subscription-capable Codex executable")
     parser.add_argument("--call-timeout", type=int, default=360)

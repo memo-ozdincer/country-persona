@@ -92,12 +92,13 @@ def _collect_ballots(countries, meeting, decide, instruction):
 
 
 def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
-                chamber="workshop", initial_vote=False, majority="simple", max_words=None):
+                chamber="workshop", initial_vote=False, majority="simple", max_words=None,
+                negotiate=False):
     """decide(country, instruction, public_state, schema) returns a structured action."""
     if chamber not in CHAMBERS:
         raise ValueError(f"Unknown chamber: {chamber}")
     formal = chamber != "workshop"
-    word_limit = max_words if max_words is not None else (250 if formal else 120)
+    word_limit = max_words if max_words is not None else ((350 if negotiate else 250) if formal else 120)
     if formal:
         sponsor = case["sponsor"] if "sponsor" in case else countries[0]
         if sponsor is not None and sponsor not in countries:
@@ -108,6 +109,7 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
         chamber_vote_instruction(chamber, countries, majority)
         if formal else VOTE_INSTRUCTION
     )
+    floor_instruction = NEGOTIATE_FLOOR_INSTRUCTION if (formal and negotiate) else FLOOR_INSTRUCTION
 
     meeting = Meeting(
         countries, case["draft"], chamber=chamber, max_words=word_limit, sponsor=sponsor,
@@ -128,7 +130,8 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
             is_sponsor = speaker == sponsor
             speech_schema = CHAMBER_SPEECH if is_sponsor else NON_SPONSOR_SPEECH
             speak_instruction = chamber_speak_instruction(
-                chamber, countries, majority, word_limit, sponsor=sponsor, is_sponsor=is_sponsor,
+                chamber, countries, majority, word_limit,
+                sponsor=sponsor, is_sponsor=is_sponsor, negotiate=negotiate,
             )
         else:
             speech_schema = SPEECH
@@ -148,7 +151,7 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
         for country in poll_order:
             if country in meeting.queue:
                 continue
-            request = decide(country, FLOOR_INSTRUCTION, public, FLOOR)["action"]
+            request = decide(country, floor_instruction, public, FLOOR)["action"]
             if request == "request_floor":
                 meeting.queue.append(country)
             elif request != "pass":
@@ -186,30 +189,53 @@ walk_away ends this unanimous workshop. yield_floor gives up this turn. For prop
 only for the clause; otherwise use it for your question, reply or reason. Use 1–120 words."""
 FLOOR_INSTRUCTION = """Request the floor if you have a question, reply, edit or decision to make.
 Pass if you have nothing to add. All newly polled delegates see the same public state."""
+NEGOTIATE_FLOOR_INSTRUCTION = """Request the floor if you want to negotiate wording, respond to a
+new revision, propose a compromise (if sponsor), or signal whether the latest draft changes your
+vote. Pass only when you have nothing left to negotiate."""
 VOTE_INSTRUCTION = """Cast a private advisory vote on the current version and give one brief reason.
 This records your position separately from public acceptance. It is a workshop vote."""
 
 
-def chamber_speak_instruction(chamber, countries, majority, max_words, *, sponsor, is_sponsor):
+def chamber_speak_instruction(chamber, countries, majority, max_words, *, sponsor, is_sponsor, negotiate=False):
     if is_sponsor:
-        role_rules = (
-            "You are the draft sponsor (penholder). Choose one action using the CURRENT version. "
-            "propose replaces the draft text with your exact revised wording and clears prior acceptances. "
-            "accept signals your delegation supports that exact version. ask and reply are public remarks. "
-            "yield_floor gives up this turn. For propose use text only for the revised draft; "
-            f"otherwise use it for your remark. Use 1–{max_words} words."
-        )
+        if negotiate:
+            role_rules = (
+                "You are the draft sponsor (penholder) in closed-door informal consultations. Your goal is to "
+                "build a passing coalition (and avoid a P5 veto in UNSC) without abandoning your country's core "
+                "mandate. Listen to specific objections and veto threats; when a plausible compromise exists, "
+                "use propose to circulate exact revised draft wording (replacing the full text and clearing "
+                "prior acceptances). Use ask or reply to test concessions before revising. Use accept only when "
+                "you want to lock in the current text for a vote. For propose use text only for the revised draft; "
+                f"otherwise use it for your remark. Use 1–{max_words} words."
+            )
+        else:
+            role_rules = (
+                "You are the draft sponsor (penholder). Choose one action using the CURRENT version. "
+                "propose replaces the draft text with your exact revised wording and clears prior acceptances. "
+                "accept signals your delegation supports that exact version. ask and reply are public remarks. "
+                "yield_floor gives up this turn. For propose use text only for the revised draft; "
+                f"otherwise use it for your remark. Use 1–{max_words} words."
+            )
     else:
         owner_clause = (
             f"Only the draft sponsor ({sponsor}) may revise the draft text."
             if sponsor else
             "This draft was submitted by non-participating sponsors; delegations may not unilaterally rewrite it."
         )
-        role_rules = (
-            f"{owner_clause} Choose one action using the CURRENT version. Use ask or reply to raise "
-            "objections, request specific edits, or state your red lines. accept signals your delegation "
-            f"supports that exact version. yield_floor gives up this turn. Use 1–{max_words} words."
-        )
+        if negotiate:
+            role_rules = (
+                f"{owner_clause} You are in closed-door informal consultations. Negotiate concretely using "
+                "the CURRENT version: instead of a generic speech, state the exact clause change or condition "
+                "that would move your vote (e.g. from no to abstain/yes, or abstain to yes), or state clearly "
+                "if a red line cannot be bridged. React directly to any new revision from the sponsor. Use accept "
+                f"if you can support the exact current text, or yield_floor to pass. Use 1–{max_words} words."
+            )
+        else:
+            role_rules = (
+                f"{owner_clause} Choose one action using the CURRENT version. Use ask or reply to raise "
+                "objections, request specific edits, or state your red lines. accept signals your delegation "
+                f"supports that exact version. yield_floor gives up this turn. Use 1–{max_words} words."
+            )
     return f"You have the floor in formal consultations. {rule_summary(chamber, countries, majority)} {role_rules}"
 
 

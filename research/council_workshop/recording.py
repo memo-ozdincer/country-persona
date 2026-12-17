@@ -66,7 +66,7 @@ def verify_run(directory, simulate):
         return answer
 
     kwargs = {}
-    for key in ("chamber", "initial_vote", "majority"):
+    for key in ("chamber", "initial_vote", "majority", "negotiate"):
         if key in settings:
             kwargs[key] = settings[key]
     result = simulate(settings["case"], settings["countries"], settings["mode"],

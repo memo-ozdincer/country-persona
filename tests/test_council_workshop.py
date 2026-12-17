@@ -343,6 +343,22 @@ class ChamberTests(unittest.TestCase):
         run_meeting({"draft": "E10 ceasefire draft.", "sponsor": None}, countries, 1, decide, chamber="unsc")
         self.assertIs(seen_schemas["BRA"], NON_SPONSOR_SPEECH)
 
+        # Active negotiation mode (--negotiate) uses negotiation instructions for sponsor & non-sponsors.
+        seen_instructions = {}
+
+        def neg_decide(country, instruction, public, schema):
+            if schema is FLOOR:
+                return {"action": "request_floor"} if country == "RUS" else {"action": "pass"}
+            if schema is BALLOT:
+                return {"version": public["version"], "vote": "yes", "reason": "ok"}
+            seen_instructions[country] = instruction
+            return speech("reply")
+
+        run_meeting({"draft": "Nine-month renewal.", "sponsor": "BRA"}, countries, 2, neg_decide,
+                    chamber="unsc", negotiate=True)
+        self.assertIn("closed-door informal consultations", seen_instructions["BRA"])
+        self.assertIn("Negotiate concretely", seen_instructions["RUS"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,7 +28,7 @@ def pretty(value):
 
 
 def simulate(case, countries, mode, turn_cap, vote, call, *,
-             chamber="workshop", initial_vote=False, majority="simple"):
+             chamber="workshop", initial_vote=False, majority="simple", negotiate=False):
     formal = chamber != "workshop"
 
     def decide(country, instruction, public, schema):
@@ -59,7 +59,7 @@ def simulate(case, countries, mode, turn_cap, vote, call, *,
     if mode == "meeting":
         return run_meeting(
             case, countries, turn_cap, decide, vote,
-            chamber=chamber, initial_vote=initial_vote, majority=majority,
+            chamber=chamber, initial_vote=initial_vote, majority=majority, negotiate=negotiate,
         )
     public = {"draft": case["draft"], "version": 1}
     if mode == "solo":
@@ -94,6 +94,8 @@ def main():
     parser.add_argument("--vote", action="store_true", help="Collect final ballots (automatic for unsc/unga)")
     parser.add_argument("--initial-vote", action="store_true",
                         help="Record private pre-debate baseline votes on the original draft")
+    parser.add_argument("--negotiate", action="store_true",
+                        help="Active informal-consultation prompts (encourage sponsor revisions and counter-offers)")
     prior = parser.add_mutually_exclusive_group()
     prior.add_argument("--extend-from", type=Path, help="Continue a capped meeting with a higher total turn limit")
     prior.add_argument("--resume-from", type=Path, help="Reuse matching replies from an interrupted run")
@@ -125,7 +127,7 @@ def main():
     settings = dict(model=args.model, codex=runner.executable, started=datetime.now(timezone.utc).isoformat(),
                     case=case, countries=countries, mode=args.mode, turn_cap=args.turn_cap, vote=vote,
                     call_timeout=args.call_timeout, chamber=chamber, initial_vote=args.initial_vote,
-                    majority=majority)
+                    majority=majority, negotiate=args.negotiate)
     previous = None
     source = args.extend_from or args.resume_from
     if source:
@@ -135,8 +137,9 @@ def main():
                 parser.error(f"Cannot continue with a different {key}.")
         if (old.get("chamber", "workshop") != chamber
                 or old.get("initial_vote", False) != args.initial_vote
-                or old.get("majority", "simple") != majority):
-            parser.error("Cannot continue with different chamber, initial-vote, or majority settings.")
+                or old.get("majority", "simple") != majority
+                or old.get("negotiate", False) != args.negotiate):
+            parser.error("Cannot continue with different chamber, initial-vote, majority, or negotiate settings.")
         if args.extend_from:
             result = verify_run(source, simulate)
             if (old["mode"] != "meeting" or result["status"] != "turn_cap"
@@ -170,6 +173,7 @@ def main():
             result = simulate(
                 case, countries, args.mode, args.turn_cap, vote, call,
                 chamber=chamber, initial_vote=args.initial_vote, majority=majority,
+                negotiate=args.negotiate,
             )
             if previous:
                 previous.require_end()
