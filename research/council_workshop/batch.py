@@ -64,6 +64,8 @@ def _run_one(case_path: Path, model: str, args) -> dict:
         cmd.append("--initial-vote")
     if args.negotiate:
         cmd.append("--negotiate")
+    if args.multi_draft:
+        cmd.append("--multi-draft")
     if args.codex:
         cmd.extend(["--codex", args.codex])
 
@@ -95,6 +97,8 @@ def main():
                         help="Record private pre-debate baseline votes on the original draft")
     parser.add_argument("--negotiate", action="store_true",
                         help="Enable active informal-consultation prompts")
+    parser.add_argument("--multi-draft", action="store_true",
+                        help="Allow competing rival drafts (submit_draft) with Rule 32 sequential voting")
     parser.add_argument("--workers", type=int, default=1, help="Parallel runs (default: 1)")
     parser.add_argument("--codex", help="Path to a subscription-capable Codex executable")
     parser.add_argument("--call-timeout", type=int, default=360)

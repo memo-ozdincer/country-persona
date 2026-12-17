@@ -27,6 +27,14 @@ NON_SPONSOR_SPEECH = response_schema(
     action=choice("ask", "reply", "accept", "yield_floor"),
     version={"type": "integer"}, text=TEXT,
 )
+MULTI_OWNER_SPEECH = response_schema(
+    action=choice("ask", "reply", "propose", "accept", "yield_floor"),
+    draft_id={"type": "integer"}, version={"type": "integer"}, text=TEXT,
+)
+MULTI_OTHER_SPEECH = response_schema(
+    action=choice("ask", "reply", "submit_draft", "accept", "yield_floor"),
+    draft_id={"type": "integer"}, version={"type": "integer"}, text=TEXT,
+)
 BALLOT = response_schema(vote=choice("yes", "no", "abstain"), version={"type": "integer"}, reason=TEXT)
 DRAFT = response_schema(text=TEXT, reason=TEXT)
 
@@ -43,12 +51,41 @@ class Meeting:
     chamber: str = "workshop"
     max_words: int = 120
     sponsor: str | None = None
+    multi_draft: bool = False
+    drafts: list[dict] = field(default_factory=list)
+
+    def __post_init__(self):
+        if self.multi_draft and not self.drafts:
+            self.drafts.append({
+                "id": 1, "sponsor": self.sponsor, "version": 1,
+                "text": self.draft, "accepted": [],
+            })
+
+    def draft_by_id(self, draft_id: int) -> dict:
+        for d in self.drafts:
+            if d["id"] == draft_id:
+                return d
+        raise ValueError(f"Unknown draft_id {draft_id}")
+
+    def owned_draft(self, country: str) -> dict | None:
+        for d in self.drafts:
+            if d["sponsor"] == country:
+                return d
+        return None
 
     def view(self):
-        return dict(draft=self.draft, version=self.version, accepted=self.accepted.copy(),
+        base = dict(draft=self.draft, version=self.version, accepted=self.accepted.copy(),
                     queue=self.queue.copy(), history=self.history.copy())
+        if self.multi_draft:
+            base["drafts"] = [
+                {**d, "accepted": d["accepted"].copy()} for d in self.drafts
+            ]
+        return base
 
     def apply(self, country, action):
+        if self.multi_draft:
+            self._apply_multi(country, action)
+            return
         name, version, text = action["action"], action["version"], action["text"].strip()
         if type(version) is not int or version != self.version:
             raise ValueError(f"{country} acted on stale or invalid draft {version}")
@@ -77,13 +114,65 @@ class Meeting:
         self.history.append(dict(country=country, action=name, version=version,
                                  resulting_version=self.version, text=text))
 
+    def _apply_multi(self, country, action):
+        name = action["action"]
+        draft_id = action["draft_id"]
+        version = action["version"]
+        text = action["text"].strip()
+        if not text or len(text.split()) > self.max_words:
+            raise ValueError(f"{country} must supply 1–{self.max_words} words")
+        if name == "submit_draft":
+            if self.owned_draft(country) is not None:
+                raise ValueError(f"{country} already sponsors a draft")
+            new_id = len(self.drafts) + 1
+            self.drafts.append({
+                "id": new_id, "sponsor": country, "version": 1,
+                "text": text, "accepted": [],
+            })
+            self.history.append(dict(country=country, action=name, draft_id=new_id,
+                                     version=1, resulting_version=1, text=text))
+            return
 
-def _collect_ballots(countries, meeting, decide, instruction):
+        target = self.draft_by_id(draft_id)
+        if type(version) is not int or version != target["version"]:
+            raise ValueError(f"{country} acted on stale or invalid version {version} of draft {draft_id}")
+        if name == "propose":
+            if target["sponsor"] != country:
+                raise ValueError(f"Only sponsor {target['sponsor']} may revise draft {draft_id}")
+            if text == target["text"]:
+                raise ValueError("A revision must change the wording")
+            target["version"] += 1
+            target["text"] = text
+            target["accepted"].clear()
+            if draft_id == 1:
+                self.version = target["version"]
+                self.draft = text
+                self.accepted.clear()
+        elif name == "accept":
+            if country not in target["accepted"]:
+                target["accepted"].append(country)
+            if draft_id == 1 and country not in self.accepted:
+                self.accepted.append(country)
+            if len(target["accepted"]) == len(self.countries):
+                self.status = "unanimous_acceptance"
+        elif name not in ("ask", "reply", "yield_floor"):
+            raise ValueError(f"Unknown action: {name}")
+        self.history.append(dict(country=country, action=name, draft_id=draft_id,
+                                 version=version, resulting_version=target["version"], text=text))
+
+
+def _collect_ballots(countries, meeting, decide, instruction, *, draft_obj=None):
     ballots = {}
     public = meeting.view()
+    expected_version = draft_obj["version"] if draft_obj is not None else meeting.version
+    if draft_obj is not None:
+        public["voting_on_draft"] = {
+            "id": draft_obj["id"], "sponsor": draft_obj["sponsor"],
+            "version": draft_obj["version"], "text": draft_obj["text"],
+        }
     for country in countries:
         ballot = decide(country, instruction, public, BALLOT)
-        if type(ballot["version"]) is not int or ballot["version"] != meeting.version:
+        if type(ballot["version"]) is not int or ballot["version"] != expected_version:
             raise ValueError(f"{country} voted on the wrong version")
         if ballot["vote"] not in ("yes", "no", "abstain") or not ballot["reason"].strip():
             raise ValueError(f"Invalid ballot from {country}")
@@ -93,12 +182,14 @@ def _collect_ballots(countries, meeting, decide, instruction):
 
 def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
                 chamber="workshop", initial_vote=False, majority="simple", max_words=None,
-                negotiate=False):
+                negotiate=False, multi_draft=False):
     """decide(country, instruction, public_state, schema) returns a structured action."""
     if chamber not in CHAMBERS:
         raise ValueError(f"Unknown chamber: {chamber}")
     formal = chamber != "workshop"
-    word_limit = max_words if max_words is not None else ((350 if negotiate else 250) if formal else 120)
+    if multi_draft and not formal:
+        raise ValueError("multi_draft requires chamber 'unsc' or 'unga'")
+    word_limit = max_words if max_words is not None else ((350 if (negotiate or multi_draft) else 250) if formal else 120)
     if formal:
         sponsor = case["sponsor"] if "sponsor" in case else countries[0]
         if sponsor is not None and sponsor not in countries:
@@ -109,10 +200,11 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
         chamber_vote_instruction(chamber, countries, majority)
         if formal else VOTE_INSTRUCTION
     )
-    floor_instruction = NEGOTIATE_FLOOR_INSTRUCTION if (formal and negotiate) else FLOOR_INSTRUCTION
+    floor_instruction = NEGOTIATE_FLOOR_INSTRUCTION if (formal and (negotiate or multi_draft)) else FLOOR_INSTRUCTION
 
     meeting = Meeting(
-        countries, case["draft"], chamber=chamber, max_words=word_limit, sponsor=sponsor,
+        countries, case["draft"], chamber=chamber, max_words=word_limit,
+        sponsor=sponsor, multi_draft=multi_draft,
     )
 
     initial_ballots = None
@@ -126,7 +218,13 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
         meeting.status = "vote_only"
     speaker = countries[0]
     for turn in range(1, turn_cap + 1):
-        if formal:
+        if formal and multi_draft:
+            owned = meeting.owned_draft(speaker)
+            speech_schema = MULTI_OWNER_SPEECH if owned is not None else MULTI_OTHER_SPEECH
+            speak_instruction = multi_draft_speak_instruction(
+                chamber, countries, majority, word_limit, owned_draft=owned,
+            )
+        elif formal:
             is_sponsor = speaker == sponsor
             speech_schema = CHAMBER_SPEECH if is_sponsor else NON_SPONSOR_SPEECH
             speak_instruction = chamber_speak_instruction(
@@ -163,7 +261,30 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
 
     # All voters see the same pre-ballot state.
     ballots = {}
-    if collect_votes or formal:
+    draft_votes = None
+    if multi_draft:
+        draft_votes = []
+        deciding = None
+        for d in meeting.drafts:
+            v_inst = (
+                f"Rule 32 roll-call vote on Draft {d['id']} (sponsor: {d['sponsor'] or 'non-participating'}, "
+                f"version {d['version']}). {vote_instruction}"
+            )
+            d_ballots = _collect_ballots(countries, meeting, decide, v_inst, draft_obj=d)
+            d_outcome = tally_votes(chamber, countries, d_ballots, majority)
+            entry = {
+                "draft_id": d["id"], "sponsor": d["sponsor"], "version": d["version"],
+                "text": d["text"], "ballots": d_ballots, "outcome": d_outcome,
+            }
+            draft_votes.append(entry)
+            if deciding is None:
+                deciding = entry
+            if d_outcome["outcome"] == "adopted":
+                deciding = entry
+                break
+        if deciding is not None:
+            ballots = deciding["ballots"]
+    elif collect_votes or formal:
         ballots = _collect_ballots(countries, meeting, decide, vote_instruction)
 
     result = dict(**meeting.view(), status=meeting.status, ballots=ballots)
@@ -172,7 +293,11 @@ def run_meeting(case, countries, turn_cap, decide, collect_votes=False, *,
     if initial_ballots is not None:
         result["initial_ballots"] = initial_ballots
         result["initial_outcome"] = tally_votes(chamber, countries, initial_ballots, majority)
-    if formal and ballots:
+    if draft_votes is not None:
+        result["draft_votes"] = draft_votes
+        adopted = next((dv for dv in draft_votes if dv["outcome"]["outcome"] == "adopted"), None)
+        result["outcome"] = (adopted or draft_votes[0])["outcome"]
+    elif formal and ballots:
         result["outcome"] = tally_votes(chamber, countries, ballots, majority)
     historical = case.get("historical_votes")
     if historical:
@@ -236,6 +361,28 @@ def chamber_speak_instruction(chamber, countries, majority, max_words, *, sponso
                 "objections, request specific edits, or state your red lines. accept signals your delegation "
                 f"supports that exact version. yield_floor gives up this turn. Use 1–{max_words} words."
             )
+    return f"You have the floor in formal consultations. {rule_summary(chamber, countries, majority)} {role_rules}"
+
+
+def multi_draft_speak_instruction(chamber, countries, majority, max_words, *, owned_draft):
+    if owned_draft is not None:
+        role_rules = (
+            f"You sponsor Draft {owned_draft['id']} (current version {owned_draft['version']}) in multi-draft "
+            "consultations. Multiple competing drafts may stay on the table and will be voted on in submission "
+            "order (Rule 32: if an earlier draft is adopted, later drafts are not voted on). Use propose with "
+            f"draft_id={owned_draft['id']} and version={owned_draft['version']} to revise your own draft. "
+            "You may also ask, reply, accept any existing draft (using its draft_id and current version), or "
+            f"yield_floor. For propose use text only for the revised draft. Use 1–{max_words} words."
+        )
+    else:
+        role_rules = (
+            "You are in multi-draft consultations. Multiple competing drafts may stay on the table and will be "
+            "voted on in submission order (Rule 32: if an earlier draft is adopted, later drafts are not voted on). "
+            "You may NOT edit another country's draft, but if your red lines cannot be met you may call "
+            "submit_draft (with draft_id=0, version=0, and text containing your full competing draft) to put your "
+            "own rival draft on the table (at most one per delegation). Otherwise use ask, reply, accept (with the "
+            f"target draft_id and its current version), or yield_floor. Use 1–{max_words} words."
+        )
     return f"You have the floor in formal consultations. {rule_summary(chamber, countries, majority)} {role_rules}"
 
 

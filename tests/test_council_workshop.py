@@ -359,6 +359,42 @@ class ChamberTests(unittest.TestCase):
         self.assertIn("closed-door informal consultations", seen_instructions["BRA"])
         self.assertIn("Negotiate concretely", seen_instructions["RUS"])
 
+    def test_multi_draft_submit_and_rule_32_sequential_voting(self):
+        countries = ["BRA", "GBR", "RUS"]
+        case = {"draft": "Nine-month renewal.", "sponsor": "BRA"}
+
+        def run_with_votes(d1_votes, d2_votes):
+            def decide(country, instruction, public, schema):
+                if schema is FLOOR:
+                    return {"action": "request_floor"} if country == "RUS" and len(public["drafts"]) == 1 else {"action": "pass"}
+                if schema is BALLOT:
+                    did = public["voting_on_draft"]["id"]
+                    v = d1_votes[country] if did == 1 else d2_votes[country]
+                    return {"version": public["voting_on_draft"]["version"], "vote": v, "reason": "vote"}
+                if country == "BRA":
+                    return {"action": "reply", "draft_id": 1, "version": 1, "text": "We back 9 months."}
+                return {"action": "submit_draft", "draft_id": 0, "version": 0, "text": "Six-month renewal."}
+
+            return run_meeting(case, countries, 4, decide, chamber="unsc", multi_draft=True)
+
+        # Case A: Draft 1 vetoed by RUS -> Rule 32 moves to Draft 2 (vetoed by GBR)
+        res_vetoed = run_with_votes(
+            {"BRA": "yes", "GBR": "yes", "RUS": "no"},
+            {"BRA": "abstain", "GBR": "no", "RUS": "yes"},
+        )
+        self.assertEqual(len(res_vetoed["drafts"]), 2)
+        self.assertEqual(len(res_vetoed["draft_votes"]), 2)
+        self.assertEqual(res_vetoed["draft_votes"][0]["outcome"]["outcome"], "vetoed")
+        self.assertEqual(res_vetoed["draft_votes"][1]["outcome"]["outcome"], "vetoed")
+
+        # Case B: Draft 1 adopted -> Rule 32 stops without voting on Draft 2
+        res_adopted = run_with_votes(
+            {"BRA": "yes", "GBR": "yes", "RUS": "abstain"},
+            {"BRA": "no", "GBR": "no", "RUS": "yes"},
+        )
+        self.assertEqual(len(res_adopted["draft_votes"]), 1)
+        self.assertEqual(res_adopted["outcome"]["outcome"], "adopted")
+
 
 if __name__ == "__main__":
     unittest.main()
