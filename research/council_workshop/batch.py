@@ -6,7 +6,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from codex_runner import MODELS
+from claude_runner import CLAUDE_MODELS
+from codex_runner import MODELS as CODEX_MODELS
+
+MODELS = CODEX_MODELS + tuple(CLAUDE_MODELS)
 
 
 HERE = Path(__file__).resolve().parent

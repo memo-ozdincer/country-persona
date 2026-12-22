@@ -6,9 +6,12 @@ from pathlib import Path
 import sys
 
 from chambers import CHAMBERS, MAJORITIES, chamber_role
-from codex_runner import CodexRunner, MODELS
+from claude_runner import CLAUDE_MODELS, ClaudeRunner
+from codex_runner import CodexRunner, MODELS as CODEX_MODELS
 from meeting import BALLOT, DRAFT, run_meeting
 from recording import Recording, verify_run
+
+MODELS = CODEX_MODELS + tuple(CLAUDE_MODELS)
 
 
 HERE = Path(__file__).resolve().parent
@@ -127,7 +130,10 @@ def main():
     if chamber != "workshop" and not case.get("date"):
         parser.error("Supply a meeting date in the case file for UNSC/UNGA simulations.")
 
-    runner = CodexRunner(args.model, args.codex, args.call_timeout)
+    if args.model in CLAUDE_MODELS:
+        runner = ClaudeRunner(args.model, args.codex, args.call_timeout)
+    else:
+        runner = CodexRunner(args.model, args.codex, args.call_timeout)
     settings = dict(model=args.model, codex=runner.executable, started=datetime.now(timezone.utc).isoformat(),
                     case=case, countries=countries, mode=args.mode, turn_cap=args.turn_cap, vote=vote,
                     call_timeout=args.call_timeout, chamber=chamber, initial_vote=args.initial_vote,
