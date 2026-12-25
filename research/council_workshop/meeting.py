@@ -89,7 +89,9 @@ class Meeting:
         name, version, text = action["action"], action["version"], action["text"].strip()
         if type(version) is not int or version != self.version:
             raise ValueError(f"{country} acted on stale or invalid draft {version}")
-        if not text or len(text.split()) > self.max_words:
+        if not text:
+            raise ValueError(f"{country} must supply non-empty text")
+        if self.chamber == "workshop" and len(text.split()) > self.max_words:
             raise ValueError(f"{country} must supply 1–{self.max_words} words")
         if name == "propose":
             if self.chamber != "workshop" and country != self.sponsor:
@@ -119,7 +121,9 @@ class Meeting:
         draft_id = action["draft_id"]
         version = action["version"]
         text = action["text"].strip()
-        if not text or len(text.split()) > self.max_words:
+        if not text:
+            raise ValueError(f"{country} must supply non-empty text")
+        if self.chamber == "workshop" and len(text.split()) > self.max_words:
             raise ValueError(f"{country} must supply 1–{self.max_words} words")
         if name == "submit_draft":
             if self.owned_draft(country) is not None:
